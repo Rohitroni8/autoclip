@@ -251,3 +251,23 @@ class TestLogos:
 
     def test_too_few_frames(self) -> None:
         assert overlays.detect_logos([frame_with_logo(seed=i) for i in range(4)]) == []
+
+
+class TestBandAgainstFaces:
+    @staticmethod
+    def faces(cy: float, count: int) -> list[FaceObservation]:
+        return [
+            FaceObservation(t=i * 0.2, cx=600, cy=cy, width=150, height=190, eye_y=cy - 30, mar=0.1)
+            for i in range(count)
+        ]
+
+    def test_faces_above_the_line_keep_it(self) -> None:
+        # Game characters mid-frame, subtitles at the bottom.
+        assert overlays.band_clear_of_faces(940, self.faces(450, 100), sampled_frames=150)
+
+    def test_faces_below_the_line_drop_it(self) -> None:
+        # A facecam crew at the bottom: the "text" was a cap logo above them.
+        assert not overlays.band_clear_of_faces(745, self.faces(900, 60), sampled_frames=150)
+
+    def test_a_couple_of_stray_faces_dont_count(self) -> None:
+        assert overlays.band_clear_of_faces(940, self.faces(1000, 2), sampled_frames=150)

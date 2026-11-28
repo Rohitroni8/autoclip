@@ -37,7 +37,13 @@ from .croppath import (
 )
 from .faces import FaceDetectionUnavailable, FaceObservation, sample_faces
 from .layout import apply_layout
-from .overlays import detect_facecam, detect_logos, detect_subtitle_band, sample_frames
+from .overlays import (
+    band_clear_of_faces,
+    detect_facecam,
+    detect_logos,
+    detect_subtitle_band,
+    sample_frames,
+)
 from .scenes import Shot, detect_shots
 from .smoothing import SmoothingConfig, smooth_series
 from .speaker import assign_speakers, map_tracks_to_speakers
@@ -121,6 +127,12 @@ def build_crop_path(
         observations = []
 
     usable_h, logos = _overlays(video, start_s=start_s, end_s=end_s, source_h=source_h)
+    if usable_h < source_h and not band_clear_of_faces(
+        usable_h, observations, sampled_frames=round(duration * config.sample_fps)
+    ):
+        # Bright detail on people (a cap logo, a lit headset) can pass as text.
+        log.info("Ignoring the text line at y=%d: faces sit below it.", usable_h)
+        usable_h = source_h
 
     def finish(
         segments: list[CropSegment], tracks: list[FaceTrack], facecam: Rect | None

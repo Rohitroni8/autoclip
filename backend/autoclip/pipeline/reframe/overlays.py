@@ -131,6 +131,24 @@ def subtitle_band_from_tops(tops: Sequence[int], *, frame_count: int, height: in
     return max(0, int(min(lines) - SUBTITLE_MARGIN * height))
 
 
+#: Faces below a subtitle line in at least this fraction of sampled frames mean
+#: the "subtitles" are something on the people (a cap logo, a lit headset).
+BAND_MAX_FACES_BELOW = 0.05
+
+
+def band_clear_of_faces(
+    band: int, observations: Sequence[FaceObservation], *, sampled_frames: int
+) -> bool:
+    """True unless faces regularly sit below ``band``.
+
+    Subtitles are drawn below the people, never over them. A text line with
+    faces under it is bright detail on someone, and cropping above it would
+    cut them off: the worst framing error there is, so the line is dropped.
+    """
+    below = {round(o.t, 3) for o in observations if o.cy > band}
+    return len(below) < max(3, BAND_MAX_FACES_BELOW * sampled_frames)
+
+
 def sample_frames(video: Path, *, start_s: float, end_s: float, count: int = 24) -> list[Any]:
     """Grab ``count`` evenly spaced frames from the clip, for overlay detection."""
     import cv2
