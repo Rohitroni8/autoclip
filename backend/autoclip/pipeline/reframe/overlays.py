@@ -1,6 +1,6 @@
 """Things drawn over the source picture that reframing must account for.
 
-Two overlays matter for vertical clips cut from gameplay and streams:
+Three overlays matter for vertical clips cut from gameplay and streams:
 
 - **Burned-in subtitles** from the source (a game's own dialogue subtitles, a
   channel's captions). A 9:16 crop slices them into fragments ("Retuâ€¦") that
@@ -8,8 +8,11 @@ Two overlays matter for vertical clips cut from gameplay and streams:
 - **A facecam**: a small box of webcam faces composited over gameplay. Cropping
   to the faces loses the gameplay and usually cuts someone in half; cropping to
   the gameplay loses the people. The stacked layout shows both.
+- **Corner marks**: a channel logo, watermark or HUD widget. A crop edge
+  through one leaves half a logo on screen, so crops keep each mark whole or
+  leave it out.
 
-Both detectors are pure functions over sampled frames or face observations, so
+The detectors are pure functions over sampled frames or face observations, so
 they can be tested without video.
 """
 
@@ -330,6 +333,121 @@ def _seats(tracks: Iterable[FaceTrack]) -> list[list[FaceObservation]]:
             seats.append(list(obs))
             centres.append((cx, cy, w, h))
     return seats
+
+
+# --------------------------------------------------------------------------
+# Channel logos and other corner marks
+# --------------------------------------------------------------------------
+
+#: Logos, watermarks and HUD widgets sit in the corners; each corner searched
+#: is this fraction of the frame's width and height.
+LOGO_CORNER_W = 0.28
+LOGO_CORNER_H = 0.24
+#: Detection runs on frames downscaled to this width; it only needs outlines.
+LOGO_WORK_WIDTH = 480
+#: A logo pixel barely changes over the clip (temporal standard deviation, in
+#: grey levels) ...
+LOGO_MAX_STD = 8.0
+#: ... and lies on a sharp edge of the clip's median frame (Sobel magnitude).
+LOGO_MIN_EDGE = 60.0
+#: A mark is at least this many static edge pixels (at the working scale) ...
+LOGO_MIN_PIXELS = 25
+#: ... and its box covers at most this fraction of the frame; bigger static
+#: areas are scenery, not a mark drawn over it.
+LOGO_MAX_AREA = 0.05
+#: When more than this fraction of the middle of the frame is static too, the
+#: camera isn't moving and a logo can't be told from the scenery.
+LOGO_MAX_STATIC_SCENE = 0.35
+#: Padding around a detected mark, as a fraction of the frame height.
+LOGO_PAD = 0.01
+#: Fewer sampled frames than this can't show what stays still.
+LOGO_MIN_FRAMES = 8
+
+
+def detect_logos(frames: Sequence[Any]) -> list[Rect]:
+    """Boxes of static marks in the frame corners: channel logos, watermarks, HUD.
+
+    A mark drawn over moving footage keeps its exact pixels while everything
+    behind it changes, so it is found as sharp edges that stay still across the
+    clip, packed into a small box in a corner. Reframing uses the boxes to keep
+    a mark whole or leave it out entirely, never slice it in half. Nothing is
+    erased: the source's marks stay as the source drew them.
+
+    Preconditions:
+        frames are same-sized RGB or BGR uint8 arrays sampled across the clip.
+    """
+    import cv2
+    import numpy as np
+
+    if len(frames) < LOGO_MIN_FRAMES:
+        return []
+    height, width = frames[0].shape[:2]
+    scale = LOGO_WORK_WIDTH / width
+    size = (LOGO_WORK_WIDTH, max(1, round(height * scale)))
+
+    def grey(frame: Any) -> Any:
+        small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
+
+    stack = np.stack([grey(f) for f in frames]).astype(np.float32)
+    static = stack.std(axis=0) <= LOGO_MAX_STD
+    median = np.median(stack, axis=0)
+    edges = np.hypot(cv2.Sobel(median, cv2.CV_32F, 1, 0), cv2.Sobel(median, cv2.CV_32F, 0, 1))
+    marks = static & (edges >= LOGO_MIN_EDGE)
+
+    work_h, work_w = static.shape
+    middle = static[work_h // 4 : 3 * work_h // 4, work_w // 4 : 3 * work_w // 4]
+    if middle.mean() > LOGO_MAX_STATIC_SCENE:
+        return []
+
+    corner_w, corner_h = round(work_w * LOGO_CORNER_W), round(work_h * LOGO_CORNER_H)
+    corners = [
+        (0, 0),
+        (work_w - corner_w, 0),
+        (0, work_h - corner_h),
+        (work_w - corner_w, work_h - corner_h),
+    ]
+    # Wider than tall, so the words of a title ("HOUR 23") join as well as letters.
+    kernel = np.ones((5, 11), np.uint8)
+    pad = LOGO_PAD * height
+    boxes: list[Rect] = []
+    for cx0, cy0 in corners:
+        region = marks[cy0 : cy0 + corner_h, cx0 : cx0 + corner_w].astype(np.uint8)
+        # Join the strokes of one mark (letters of a wordmark) into one blob.
+        joined = cv2.dilate(region, kernel)
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
+        best = None
+        for label in range(1, count):
+            x, y, w, h = (int(v) for v in stats[label][:4])
+            # A blob reaching the corner's inner edges carries on past it: a
+            # border, a bar or a box's frame, not a mark sitting in the corner.
+            inner_x = x + w >= corner_w if cx0 == 0 else x <= 0
+            inner_y = y + h >= corner_h if cy0 == 0 else y <= 0
+            if inner_x or inner_y:
+                continue
+            member = (labels == label) & (region > 0)
+            pixels = int(member.sum())
+            if pixels >= LOGO_MIN_PIXELS and (best is None or pixels > best[0]):
+                best = (pixels, member)
+        if best is None:
+            continue
+        # Bounds of the mark's own pixels, not of the dilated blob around them.
+        ys, xs = np.nonzero(best[1])
+        x, y = int(xs.min()), int(ys.min())
+        w, h = int(xs.max()) - x + 1, int(ys.max()) - y + 1
+        # Whole pixels, rounded outwards, so a crop edge can sit exactly beside it.
+        left = max(0, math.floor((cx0 + x) / scale - pad))
+        top = max(0, math.floor((cy0 + y) / scale - pad))
+        right = min(width, math.ceil((cx0 + x + w) / scale + pad))
+        bottom = min(height, math.ceil((cy0 + y + h) / scale + pad))
+        box = Rect(left, top, right - left, bottom - top)
+        if box.width * box.height > LOGO_MAX_AREA * width * height:
+            continue
+        log.info(
+            "Corner mark detected at x=%.0f-%.0f y=%.0f-%.0f.", box.x, box.right, box.y, box.bottom
+        )
+        boxes.append(box)
+    return boxes
 
 
 def faces_in(region: Rect, faces: Sequence[FaceObservation]) -> bool:

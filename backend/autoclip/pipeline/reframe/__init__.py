@@ -37,7 +37,7 @@ from .croppath import (
 )
 from .faces import FaceDetectionUnavailable, FaceObservation, sample_faces
 from .layout import apply_layout
-from .overlays import detect_facecam, detect_subtitle_band, sample_frames
+from .overlays import detect_facecam, detect_logos, detect_subtitle_band, sample_frames
 from .scenes import Shot, detect_shots
 from .smoothing import SmoothingConfig, smooth_series
 from .speaker import assign_speakers, map_tracks_to_speakers
@@ -120,7 +120,7 @@ def build_crop_path(
         log.warning("Face detection unavailable (%s); using a centre crop.", exc)
         observations = []
 
-    usable_h = _usable_height(video, start_s=start_s, end_s=end_s, source_h=source_h)
+    usable_h, logos = _overlays(video, start_s=start_s, end_s=end_s, source_h=source_h)
 
     def finish(
         segments: list[CropSegment], tracks: list[FaceTrack], facecam: Rect | None
@@ -133,6 +133,7 @@ def build_crop_path(
             source_w=source_w,
             source_h=source_h,
             aspect=config.aspect_w / config.aspect_h,
+            logos=logos,
         )
         return CropPath(source_width=source_w, source_height=source_h, segments=laid_out)
 
@@ -208,16 +209,24 @@ def build_crop_path(
     return path
 
 
-def _usable_height(video: Path, *, start_s: float, end_s: float, source_h: int) -> int:
-    """Source height above the source's own burned-in subtitles, if it has any."""
+def _overlays(
+    video: Path, *, start_s: float, end_s: float, source_h: int
+) -> tuple[int, list[Rect]]:
+    """What the source draws over its picture, from one set of sampled frames.
+
+    Returns the height above the source's own burned-in subtitles (the full
+    height when it has none) and the boxes of its corner marks (logos).
+    """
     try:
-        band = detect_subtitle_band(sample_frames(video, start_s=start_s, end_s=end_s))
+        frames = sample_frames(video, start_s=start_s, end_s=end_s)
+        band = detect_subtitle_band(frames)
+        logos = detect_logos(frames)
     except ImportError as exc:
-        log.warning("Subtitle detection unavailable (%s); using the full height.", exc)
-        return source_h
+        log.warning("Overlay detection unavailable (%s); using the full frame.", exc)
+        return source_h, []
     if band is not None:
         log.info("Source subtitles detected; keeping crops above y=%d.", band)
-    return band if band is not None else source_h
+    return (band if band is not None else source_h), logos
 
 
 def _clip_relative_turns(

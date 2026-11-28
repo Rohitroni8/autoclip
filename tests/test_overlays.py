@@ -194,3 +194,60 @@ class TestGeometry:
     def test_fit_aspect_is_capped_by_the_bounds(self) -> None:
         rect = overlays.fit_aspect(Rect(0, 0, 1900, 100), 0.5, bounds_w=W, bounds_h=H)
         assert rect.height <= H and rect.width <= W
+
+
+# --------------------------------------------------------------------------
+# Corner marks (logos)
+# --------------------------------------------------------------------------
+
+#: A wordmark in the top-right corner: white strokes with dark outlines.
+LOGO = (1640, 50, 220, 70)  # x, y, width, height
+
+
+def frame_with_logo(*, seed: int, logo: bool = True, still: bool = False) -> np.ndarray:
+    """Moving noisy footage (or one still frame) with an optional fixed logo."""
+    rng = np.random.default_rng(0 if still else seed)
+    # Blocky noise: real footage changes in patches, which survive the
+    # detector's downscale, where per-pixel noise would average out to grey.
+    coarse = rng.integers(40, 200, size=(H // 24, W // 24, 3), dtype=np.uint8)
+    frame = np.ascontiguousarray(coarse.repeat(24, axis=0).repeat(24, axis=1))
+    if logo:
+        x0, y0, w, h = LOGO
+        frame[y0 : y0 + h, x0 : x0 + w] = 20
+        for x in range(x0 + 10, x0 + w - 10, 30):
+            frame[y0 + 10 : y0 + h - 10, x : x + 14] = 250
+    return frame
+
+
+class TestLogos:
+    def test_finds_a_fixed_corner_logo(self) -> None:
+        boxes = overlays.detect_logos([frame_with_logo(seed=i) for i in range(16)])
+        assert len(boxes) == 1
+        box = boxes[0]
+        x0, y0, w, h = LOGO
+        # The box holds the whole logo, with only a little padding.
+        assert box.x <= x0 and box.right >= x0 + w
+        assert box.y <= y0 and box.bottom >= y0 + h
+        assert box.width <= w + 60 and box.height <= h + 60
+        assert box.x == int(box.x) and box.width == int(box.width)
+
+    def test_no_logo_in_plain_footage(self) -> None:
+        frames = [frame_with_logo(seed=i, logo=False) for i in range(16)]
+        assert overlays.detect_logos(frames) == []
+
+    def test_a_still_camera_finds_nothing(self) -> None:
+        # Every edge holds still, so a logo can't be told from the scenery.
+        frames = [frame_with_logo(seed=i, still=True) for i in range(16)]
+        assert overlays.detect_logos(frames) == []
+
+    def test_a_static_mark_in_the_middle_is_not_a_logo(self) -> None:
+        frames = []
+        for i in range(16):
+            frame = frame_with_logo(seed=i, logo=False)
+            frame[500:570, 850:1070] = 20
+            frame[510:560, 860:1060:30] = 250
+            frames.append(frame)
+        assert overlays.detect_logos(frames) == []
+
+    def test_too_few_frames(self) -> None:
+        assert overlays.detect_logos([frame_with_logo(seed=i) for i in range(4)]) == []

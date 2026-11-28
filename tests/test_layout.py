@@ -214,3 +214,93 @@ def test_stacked_segment_round_trips() -> None:
     stacked = apply([segment(5, 20)], facecam_tracks(5, 20), FACECAM)
     path = CropPath(source_width=W, source_height=H, segments=stacked)
     assert CropPath.from_dict(path.to_dict()) == path
+
+
+# --------------------------------------------------------------------------
+# Logos
+# --------------------------------------------------------------------------
+
+#: A channel logo in the top-right corner.
+LOGO = Rect(1500, 40, 300, 90)
+
+
+def apply_with_logos(segments, tracks=(), logos=(LOGO,), facecam=None):
+    return layout.apply_layout(
+        segments,
+        tracks=list(tracks),
+        facecam=facecam,
+        usable_h=H,
+        source_w=W,
+        source_h=H,
+        aspect=ASPECT,
+        logos=list(logos),
+    )
+
+
+def cuts(seg: CropSegment, logo: Rect = LOGO) -> bool:
+    w = seg.window
+    return w.x < logo.right and w.right > logo.x and not (w.x <= logo.x and w.right >= logo.right)
+
+
+class TestLogos:
+    def test_a_crop_through_the_logo_moves_to_one_side_of_it(self) -> None:
+        # 608 px wide at x=1000 ends at 1608: through the logo (1500-1800).
+        [seg] = apply_with_logos([segment(4.0, 10.0, x=1000)])
+        assert not cuts(seg)
+        assert seg.window.x == LOGO.x - 608  # the nearest clear position
+
+    def test_a_crop_clear_of_the_logo_stays(self) -> None:
+        [seg] = apply_with_logos([segment(4.0, 10.0, x=656)])
+        assert seg.window.x == 656
+
+    def test_takes_the_logo_in_when_that_is_nearer(self) -> None:
+        # Ends at 1760, 40 px short of the logo's right edge: take it in whole.
+        [seg] = apply_with_logos([segment(4.0, 10.0, x=1152)])
+        assert not cuts(seg)
+        assert seg.window.right == LOGO.right
+
+    def test_never_pushes_a_face_out(self) -> None:
+        # A face at 1480-1600, inside the crop (1000-1608). The nearest clear
+        # position (892-1500) would cut the face, so the crop takes the logo in
+        # whole instead (1192-1800), keeping the face.
+        tracks = [track(1, 4.0, 10.0, cx=1540, cy=500)]
+        [seg] = apply_with_logos([segment(4.0, 10.0, x=1000)], tracks=tracks)
+        assert seg.window.x == LOGO.right - 608
+        assert all(
+            seg.window.x <= o.left and o.right <= seg.window.right for o in tracks[0].observations
+        )
+
+    def test_stays_put_when_every_fix_would_cut_a_face(self) -> None:
+        # Faces at both crop edges: no sideways move keeps both, so it stays.
+        tracks = [track(1, 4.0, 10.0, cx=1070, cy=500), track(2, 4.0, 10.0, cx=1540, cy=500)]
+        [seg] = apply_with_logos([segment(4.0, 10.0, x=1000)], tracks=tracks)
+        assert seg.window.x == 1000
+
+    def test_a_moving_crop_is_left_alone(self) -> None:
+        moving = CropSegment(
+            start_s=4.0,
+            end_s=10.0,
+            width=608,
+            height=1080,
+            keyframes=[CropKeyframe(4.0, 1000, 0), CropKeyframe(8.0, 900, 0)],
+            strategy=Strategy.TRACK,
+        )
+        [seg] = apply_with_logos([moving])
+        assert [k.x for k in seg.keyframes] == [1000, 900]
+
+    def test_a_logo_below_the_crop_is_ignored(self) -> None:
+        low = Rect(1500, 1000, 300, 60)
+        seg = segment(4.0, 10.0, x=1000)
+        seg.height = 900
+        [out] = apply_with_logos([seg], logos=[low])
+        assert out.window.x == 1000
+
+    def test_the_opening_is_full_width_whatever_the_logo(self) -> None:
+        segs = apply_with_logos([segment(0.0, 10.0, x=1000)])
+        assert segs[0].fit and segs[0].window.width == W
+        assert not cuts(segs[1])
+
+    def test_no_logos_changes_nothing(self) -> None:
+        before = apply([segment(4.0, 10.0, x=1000)])
+        after = apply_with_logos([segment(4.0, 10.0, x=1000)], logos=())
+        assert before == after

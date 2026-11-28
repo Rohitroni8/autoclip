@@ -7,7 +7,10 @@ those segments for what is drawn over the picture (see :mod:`.overlays`):
    becomes STACKED: the facecam in a band on top, the gameplay enlarged below.
 2. **Above the subtitles.** No crop reaches into the source's own burned-in
    subtitles.
-3. **The opening.** The first :data:`OPENING_S` seconds show the full width of
+3. **Whole logos.** A still crop never slices a corner mark (channel logo,
+   watermark, HUD widget) in half: it moves just enough to take the mark in
+   whole or leave it out, unless that would push a face out of frame.
+4. **The opening.** The first :data:`OPENING_S` seconds show the full width of
    the frame (fitted, or as the stacked gameplay band), so titles drawn across
    the video ("HOUR 23") aren't cut. A tracked single subject keeps its framing.
 
@@ -37,6 +40,9 @@ STACK_GAP_FILL_S = 2.0
 #: Observations inside the facecam a segment needs before it is stacked; one
 #: stray detection isn't enough.
 STACK_MIN_FACECAM_HITS = 2
+#: A crop moves at most this fraction of its own width to clear a logo; past
+#: that the framing would change more than half a logo is worth.
+LOGO_MAX_SHIFT = 0.5
 
 
 def apply_layout(
@@ -48,11 +54,13 @@ def apply_layout(
     source_w: int,
     source_h: int,
     aspect: float,
+    logos: Sequence[Rect] = (),
 ) -> list[CropSegment]:
-    """Apply the stacked, subtitle and opening rules to tiled crop segments.
+    """Apply the stacked, subtitle, logo and opening rules to tiled crop segments.
 
     ``usable_h`` is the source height above any burned-in subtitles (the full
     height when there are none). ``aspect`` is the output width over height.
+    ``logos`` are corner marks to keep whole (see :func:`.overlays.detect_logos`).
 
     Preconditions:
         segments tile the clip in order, clip-relative.
@@ -65,6 +73,8 @@ def apply_layout(
         result = _stack(result, tracks, facecam, usable_h, source_w, aspect)
 
     result = [_above_subtitles(s, usable_h, source_w, aspect) for s in result]
+    if logos:
+        result = [_clear_logos(s, logos, tracks, source_w) for s in result]
     return _merge(_opening(result, usable_h, source_w, aspect))
 
 
@@ -212,6 +222,72 @@ def _above_subtitles(
         for k in segment.keyframes
     ]
     return replace(segment, width=width, height=height, keyframes=keyframes)
+
+
+# --------------------------------------------------------------------------
+# Logos
+# --------------------------------------------------------------------------
+
+
+def _cuts(left: float, right: float, logo: Rect) -> bool:
+    """True when a window spanning ``left``-``right`` shows only part of ``logo``."""
+    overlaps = left < logo.right and right > logo.x
+    whole = left <= logo.x and right >= logo.right
+    return overlaps and not whole
+
+
+def _clear_logos(
+    segment: CropSegment, logos: Sequence[Rect], tracks: Sequence[FaceTrack], source_w: int
+) -> CropSegment:
+    """Move a still crop sideways so no logo it reaches is cut in half.
+
+    Each candidate position puts a crop edge just beside a logo, taking it in
+    whole or leaving it out. The nearest one wins if it cuts no logo, keeps
+    every face the crop held whole, and stays within :data:`LOGO_MAX_SHIFT`.
+    Moving crops (a tracked subject) and fitted frames are left alone: a fit
+    already shows the full width.
+
+    Preconditions:
+        logos are in source pixels.
+    """
+    if segment.fit or not segment.is_static or not segment.keyframes:
+        return segment
+    window = segment.window
+    reached = [g for g in logos if g.y < window.bottom and g.bottom > window.y]
+    if not any(_cuts(window.x, window.right, g) for g in reached):
+        return segment
+
+    width = window.width
+    faces = [
+        o
+        for t in tracks
+        for o in t.observations_between(segment.start_s, segment.end_s)
+        if o.left >= window.x and o.right <= window.right
+    ]
+    top = segment.stack_top
+
+    def acceptable(x: float) -> bool:
+        if not 0 <= x <= source_w - width or abs(x - window.x) > LOGO_MAX_SHIFT * width:
+            return False
+        if any(_cuts(x, x + width, g) for g in reached):
+            return False
+        if any(o.left < x or o.right > x + width for o in faces):
+            return False
+        # The stacked gameplay band must not slide over the facecam it sits under.
+        overlap_before = top is not None and window.x < top.right and window.right > top.x
+        overlap_after = top is not None and x < top.right and x + width > top.x
+        return not overlap_after or overlap_before
+
+    candidates = sorted(
+        {pos for g in reached for pos in (g.x - width, g.right, g.x, g.right - width)},
+        key=lambda pos: abs(pos - window.x),
+    )
+    for x in candidates:
+        x = float(round(x))
+        if acceptable(x):
+            moved = [replace(k, x=x) for k in segment.keyframes]
+            return replace(segment, keyframes=moved)
+    return segment
 
 
 # --------------------------------------------------------------------------
