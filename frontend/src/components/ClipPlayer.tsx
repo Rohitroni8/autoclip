@@ -190,7 +190,10 @@ export function ClipPlayer({
     <div className="mx-auto flex w-full flex-col items-stretch" style={{ maxWidth }}>
       <div
         className="relative w-full overflow-hidden bg-ink-850"
-        style={{ aspectRatio: `${aspectW} / ${aspectH}` }}
+        // A size container, so the caption overlay's cqh font sizes measure the
+        // player, as the export measures the frame. Without one, cqh falls back
+        // to the viewport and preview text came out about 60% too big.
+        style={{ aspectRatio: `${aspectW} / ${aspectH}`, containerType: 'size' }}
         onClick={toggle}
         role="button"
         tabIndex={0}
