@@ -15,6 +15,7 @@ from ..db import store
 from ..db.models import Export, new_id
 from ..pipeline import captions as captions_module
 from ..pipeline import export as export_module
+from ..pipeline import tighten as tighten_module
 from ..pipeline.reframe.croppath import CropPath, centre_crop
 from ..pipeline.runner import JobWorkspace
 from ..pipeline.transcript import Transcript, Word
@@ -23,6 +24,8 @@ from .schemas import (
     CaptionStyleOut,
     ClipOut,
     ClipPatchIn,
+    CutOut,
+    CutsOut,
     ExportOut,
     ExportRequestIn,
     WordOut,
@@ -73,6 +76,34 @@ async def clip_words(clip_id: str) -> list[WordOut]:
     transcript = await asyncio.to_thread(_load_transcript, clip.job_id)
     words = transcript.slice(clip.start_word, clip.end_word)
     return [WordOut(text=w.text, start=w.start, end=w.end, speaker=w.speaker) for w in words]
+
+
+@router.get("/clips/{clip_id}/cuts", response_model=CutsOut)
+async def clip_cuts(clip_id: str) -> CutsOut:
+    """The pauses the export will cut from this clip, so the preview can skip them.
+
+    Computed from the clip's current words (edits and trims included) and the
+    job's silences, exactly as the export computes them.
+    """
+    clip = await asyncio.to_thread(store.get_clip, clip_id)
+    if clip is None:
+        raise HTTPException(status_code=404, detail="Clip not found.")
+    words = [
+        Word(text=w.text, start=w.start, end=w.end, speaker=w.speaker)
+        for w in await clip_words(clip_id)
+    ]
+    settings = load_settings()
+    plan = await asyncio.to_thread(
+        _tighten_plan, JobWorkspace(clip.job_id), clip, words, settings.export.tighten
+    )
+    if plan is None:
+        return CutsOut(enabled=False, cuts=[], removed_s=0.0, duration_s=clip.end_s - clip.start_s)
+    return CutsOut(
+        enabled=True,
+        cuts=[CutOut(start=c.start, end=c.end) for c in plan.cuts],
+        removed_s=round(plan.removed_s, 3),
+        duration_s=round(plan.duration_s, 3),
+    )
 
 
 @router.get("/clips/{clip_id}/crop-path")
@@ -216,6 +247,8 @@ async def export_clip(clip_id: str, payload: ExportRequestIn) -> ExportOut:
         ratio=payload.ratio,
         headline=clip.hook_headline if settings.export.burn_headline else "",
         headline_s=settings.export.headline_s,
+        tighten=_tighten_plan(workspace, clip, words, settings.export.tighten),
+        join_fade_s=settings.export.tighten.crossfade_ms / 1000,
     )
 
     try:
@@ -309,6 +342,17 @@ def _load_transcript(job_id: str) -> Transcript:
     if not workspace.transcript.exists():
         raise HTTPException(status_code=404, detail="This job has no transcript yet.")
     return Transcript.load(workspace.transcript)
+
+
+def _tighten_plan(workspace: JobWorkspace, clip, words: list[Word], settings):
+    """The pauses to cut from this clip, from its current words and the job's silences."""
+    return tighten_module.plan_for_clip(
+        words,
+        tighten_module.load_silences(workspace.silences),
+        start_s=clip.start_s,
+        end_s=clip.end_s,
+        settings=settings,
+    )
 
 
 def _crop_path_for(workspace: JobWorkspace, clip, source, ratio: str) -> CropPath:

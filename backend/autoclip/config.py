@@ -82,6 +82,18 @@ class IngestSettings(BaseModel):
     prefer_youtube_captions: bool = False
 
 
+class TightenSettings(BaseModel):
+    """Silence removal inside each clip (see :mod:`autoclip.pipeline.tighten`)."""
+
+    enabled: bool = True
+    #: Pauses between words longer than this are cut.
+    min_gap_s: float = Field(default=0.40, ge=0.1, le=5.0)
+    #: Audio kept on each side of a cut, so word ends and attacks stay whole.
+    pad_s: float = Field(default=0.08, ge=0.0, le=0.5)
+    #: Fade at each join, so a cut never clicks.
+    crossfade_ms: int = Field(default=10, ge=0, le=100)
+
+
 class ExportSettings(BaseModel):
     ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     caption_style: str = "bold_pop"
@@ -100,6 +112,7 @@ class ExportSettings(BaseModel):
     burn_headline: bool = True
     #: How long the hook headline stays on screen, in seconds.
     headline_s: float = Field(default=2.8, ge=1.0, le=6.0)
+    tighten: TightenSettings = Field(default_factory=TightenSettings)
 
 
 class Settings(BaseModel):

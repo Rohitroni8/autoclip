@@ -112,6 +112,20 @@ export interface CropRect {
   height: number
 }
 
+/** A pause the export cuts out, in absolute source seconds. */
+export interface Cut {
+  start: number
+  end: number
+}
+
+/** Mirrors CutsOut: what silence removal takes out of a clip. */
+export interface Cuts {
+  enabled: boolean
+  cuts: Cut[]
+  removed_s: number
+  duration_s: number
+}
+
 /** Mirrors autoclip.pipeline.reframe.croppath.CropPath. */
 export interface CropPath {
   source_width: number
@@ -275,6 +289,7 @@ export const api = {
   getClip: (clipId: string) => request<Clip>(`/api/clips/${clipId}`),
 
   getCropPath: (clipId: string) => request<CropPath>(`/api/clips/${clipId}/crop-path`),
+  getCuts: (clipId: string) => request<Cuts>(`/api/clips/${clipId}/cuts`),
   getClipWords: (clipId: string) => request<Word[]>(`/api/clips/${clipId}/words`),
 
   patchClip: (

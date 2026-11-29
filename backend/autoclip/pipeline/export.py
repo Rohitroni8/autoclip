@@ -4,6 +4,11 @@ The whole render is a single ffmpeg pass. Per-shot crop segments are trimmed out
 of the source, cropped independently, scaled to a common output size, and
 concatenated in the filtergraph — which is what allows a wide two-shot and a
 tight single to sit in one clip without a mid-stream frame-size change.
+
+Silence removal (:mod:`.tighten`) rides on the same mechanism: each stretch that
+survives the cuts is trimmed out with the crop of the shot it belongs to, audio
+is trimmed to the same stretches with a short fade at each join, and captions
+are timed on the tightened timeline. Still one pass, no intermediate file.
 """
 
 from __future__ import annotations
@@ -11,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ..config import ExportSettings
@@ -20,6 +25,7 @@ from . import captions as captions_module
 from . import ffmpeg
 from .captions import CaptionStyle
 from .reframe.croppath import CropPath, CropSegment, Rect, Strategy, segment_crop_filter
+from .tighten import TightenPlan, remap_words
 from .transcript import Word
 
 log = logging.getLogger(__name__)
@@ -60,10 +66,44 @@ class ExportRequest:
     #: in even when the spoken captions are off.
     headline: str = ""
     headline_s: float = captions_module.DEFAULT_HEADLINE_S
+    #: Pauses to cut out (see :func:`.tighten.plan_cuts`). None, or a plan with
+    #: no cuts, renders the clip exactly as before.
+    tighten: TightenPlan | None = None
+    #: Length of each fade at a join, in seconds.
+    join_fade_s: float = 0.010
+
+    @property
+    def cuts_active(self) -> bool:
+        return self.tighten is not None and bool(self.tighten.cuts)
+
+    @property
+    def source_duration_s(self) -> float:
+        """How much of the source the clip spans, before any cuts."""
+        return self.end_s - self.start_s
 
     @property
     def duration_s(self) -> float:
-        return self.end_s - self.start_s
+        """Length of the rendered clip."""
+        if self.cuts_active:
+            assert self.tighten is not None
+            return self.tighten.duration_s
+        return self.source_duration_s
+
+    @property
+    def kept_relative(self) -> list[tuple[float, float]]:
+        """The stretches that stay, in clip-relative source seconds."""
+        if not self.cuts_active:
+            return [(0.0, self.source_duration_s)]
+        assert self.tighten is not None
+        return [(a - self.start_s, b - self.start_s) for a, b in self.tighten.kept]
+
+    @property
+    def caption_words(self) -> list[Word]:
+        """The words as they fall on the rendered (tightened) timeline."""
+        if not self.cuts_active:
+            return self.words
+        assert self.tighten is not None
+        return remap_words(self.words, self.tighten)
 
 
 def ratio_dimensions(ratio: str) -> tuple[int, int]:
@@ -99,6 +139,8 @@ def build_video_filtergraph(
     segments = request.crop_path.segments
     if not segments:
         raise ExportError("The crop path has no segments.")
+    if request.cuts_active:
+        segments = kept_pieces(segments, request.kept_relative)
 
     parts: list[str] = []
     labels: list[str] = []
@@ -107,7 +149,7 @@ def build_video_filtergraph(
         label = f"v{index}"
         labels.append(f"[{label}]")
 
-        if len(segments) == 1:
+        if len(segments) == 1 and not request.cuts_active:
             # No trim needed; the input is already seeked to the clip.
             source_label = "[0:v]"
             prefix = ""
@@ -148,6 +190,56 @@ def build_video_filtergraph(
     else:
         parts.append(f"{current}null[vout]")
 
+    return ";".join(parts)
+
+
+def kept_pieces(segments: list[CropSegment], kept: list[tuple[float, float]]) -> list[CropSegment]:
+    """Split crop segments into the pieces that survive the cuts, in order.
+
+    Each piece keeps its shot's crop. Its ``start_s`` is where the piece begins,
+    which is also where the crop expression's clock starts after the trim, so
+    an animated crop stays on the same path through a cut.
+
+    Preconditions:
+        segments tile the clip; kept ranges are ordered, clip-relative and
+        don't overlap.
+    """
+    pieces: list[CropSegment] = []
+    for lo, hi in kept:
+        for segment in segments:
+            start, end = max(lo, segment.start_s), min(hi, segment.end_s)
+            if end - start > 0.001:
+                pieces.append(replace(segment, start_s=start, end_s=end))
+    return pieces
+
+
+def build_tightened_audio_filtergraph(request: ExportRequest, settings: ExportSettings) -> str:
+    """Trim the audio to the kept stretches, fade each join, join, normalise.
+
+    The fades sit inside each piece rather than overlapping neighbours, so the
+    audio stays exactly as long as the video and the captions stay in sync.
+    """
+    kept = request.kept_relative
+    fade = request.join_fade_s
+    parts: list[str] = []
+    for index, (lo, hi) in enumerate(kept):
+        chain = [f"atrim=start={lo:.4f}:end={hi:.4f}", "asetpts=PTS-STARTPTS"]
+        length = hi - lo
+        if fade > 0 and length > 2 * fade:
+            if index > 0:
+                chain.append(f"afade=t=in:st=0:d={fade:.4f}")
+            if index + 1 < len(kept):
+                chain.append(f"afade=t=out:st={length - fade:.4f}:d={fade:.4f}")
+        parts.append(f"[0:a]{','.join(chain)}[a{index}]")
+    labels = "".join(f"[a{i}]" for i in range(len(kept)))
+    parts.append(f"{labels}concat=n={len(kept)}:v=0:a=1[acat]")
+    # After a join, loudnorm emits timestamps that step backwards; the AAC
+    # encoder then drops audio to "fix" them, and the captions drift off the
+    # words. Restamping from the sample count after it keeps every sample.
+    parts.append(
+        f"[acat]{build_audio_filtergraph(settings)},"
+        f"aresample={AUDIO_SAMPLE_RATE},asetpts=N/SR/TB[aout]"
+    )
     return ";".join(parts)
 
 
@@ -294,7 +386,7 @@ def export_clip(
     fonts_name = "fonts"
     render_cwd: Path | None = None
 
-    words = request.words if request.burn_captions else []
+    words = request.caption_words if request.burn_captions else []
     if words or captions_module.headline_text(request.headline):
         ass_path = captions_module.write_ass(
             workspace / "captions.ass",
@@ -313,6 +405,12 @@ def export_clip(
     filtergraph = build_video_filtergraph(
         request, subtitle_name=subtitle_name, fonts_name=fonts_name
     )
+    if request.cuts_active:
+        # The audio is cut with the video, so it joins the same filtergraph.
+        filtergraph += ";" + build_tightened_audio_filtergraph(request, settings)
+        audio_args = ["-map", "[aout]"]
+    else:
+        audio_args = ["-map", "0:a?", "-af", build_audio_filtergraph(settings)]
 
     request.destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -324,17 +422,14 @@ def export_clip(
         "-ss",
         f"{request.start_s:.4f}",
         "-t",
-        f"{request.duration_s:.4f}",
+        f"{request.source_duration_s:.4f}",
         "-i",
         str(request.source),
         "-filter_complex",
         filtergraph,
         "-map",
         "[vout]",
-        "-map",
-        "0:a?",
-        "-af",
-        build_audio_filtergraph(settings),
+        *audio_args,
         *encoder_args(settings),
         "-pix_fmt",
         "yuv420p",
@@ -366,7 +461,7 @@ def export_clip(
     if settings.write_srt and request.words:
         captions_module.write_srt(
             request.destination.with_suffix(".srt"),
-            request.words,
+            request.caption_words,
             time_offset_s=request.start_s,
         )
 

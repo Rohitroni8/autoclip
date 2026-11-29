@@ -252,6 +252,86 @@ def _band_difference(a: Path, b: Path, timestamp: float) -> float:
     return sum(abs(x - y) for x, y in zip(pa, pb, strict=True)) / len(pa)
 
 
+class TestTightenedRender:
+    """Silence removal on a real render: shorter, and captions still on the words."""
+
+    @pytest.fixture(scope="class")
+    def bursts_video(self, tmp_path_factory) -> Path:
+        """10 s of video; a tone at 1-2 s, 3.5-4.5 s and 6-7 s, silence between."""
+        path = tmp_path_factory.mktemp("bursts") / "bursts.mp4"
+        tone = "sin(2*PI*440*t)*0.5*(between(t,1,2)+between(t,3.5,4.5)+between(t,6,7))"
+        subprocess.run(
+            [
+                ffmpeg.ffmpeg_path(),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                f"testsrc2=size={SOURCE_W}x{SOURCE_H}:rate=30:duration=10",
+                "-f",
+                "lavfi",
+                "-i",
+                f"aevalsrc='{tone}':s=48000:d=10",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                str(path),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return path
+
+    def test_cut_clip_is_shorter_and_every_word_starts_within_a_frame(
+        self, bursts_video, tmp_path
+    ) -> None:
+        from autoclip.pipeline import prepare, tighten
+
+        spoken = [
+            Word(text="one", start=1.0, end=2.0),
+            Word(text="two", start=3.5, end=4.5),
+            Word(text="three", start=6.0, end=7.0),
+        ]
+        start_s, end_s = 0.5, 8.0
+        plan = tighten.plan_cuts(
+            spoken, prepare.detect_silences(bursts_video), start_s=start_s, end_s=end_s
+        )
+        assert plan.cuts, "the silent gaps should be cut"
+
+        destination = tmp_path / "tight.mp4"
+        export.export_clip(
+            export.ExportRequest(
+                source=bursts_video,
+                destination=destination,
+                start_s=start_s,
+                end_s=end_s,
+                crop_path=centre_crop(SOURCE_W, SOURCE_H, end_s - start_s),
+                words=spoken,
+                style=captions.get_style("bold_pop"),
+                tighten=plan,
+            ),
+            work_dir=tmp_path / "work",
+        )
+
+        rendered = ffmpeg.probe(destination).duration_s
+        assert rendered == pytest.approx(plan.duration_s, abs=0.1)
+        assert rendered < end_s - start_s - 1.0
+
+        # Where each tone starts in the output, against where its word now sits.
+        onsets = [s.end for s in prepare.detect_silences(destination, min_duration_s=0.04)]
+        expected = [w.start - start_s for w in tighten.remap_words(spoken, plan)]
+        for want in expected:
+            nearest = min(onsets, key=lambda got: abs(got - want))
+            assert abs(nearest - want) <= 1 / 30, (want, onsets)
+
+
 class TestMultiSegmentRender:
     def test_concatenated_segments_render(self, source_video, words, tmp_path) -> None:
         crop_w, crop_h = 404, 720

@@ -136,6 +136,23 @@ class ExportOut(BaseModel):
         )
 
 
+class CutOut(BaseModel):
+    """A pause removed from a clip, in absolute source seconds."""
+
+    start: float
+    end: float
+
+
+class CutsOut(BaseModel):
+    """What silence removal takes out of a clip."""
+
+    enabled: bool
+    cuts: list[CutOut]
+    removed_s: float
+    #: Length of the clip once the cuts are made.
+    duration_s: float
+
+
 class ClipOut(BaseModel):
     id: str
     job_id: str

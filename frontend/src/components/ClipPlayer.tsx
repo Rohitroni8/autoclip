@@ -6,6 +6,7 @@ import {
   type CropPath,
   type CropRect,
   type CropSegment,
+  type Cut,
   type Word,
 } from '../api'
 
@@ -46,6 +47,7 @@ export function ClipPlayer({
   ratio,
   cropPath,
   headline = '',
+  cuts = [],
 }: {
   src: string
   startS: number
@@ -56,6 +58,8 @@ export function ClipPlayer({
   cropPath?: CropPath | null
   /** The hook headline, shown over the clip's first seconds as the export burns it. */
   headline?: string
+  /** Pauses the export cuts out; playback jumps over them so the preview matches. */
+  cuts?: Cut[]
 }) {
   const video = useRef<HTMLVideoElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -115,6 +119,24 @@ export function ClipPlayer({
     }
     setTime(element.currentTime)
   }, [endS, startS])
+
+  // Jump over cut pauses while playing. timeupdate fires only a few times a
+  // second, far too coarse for 0.4 s gaps, so this checks every frame.
+  useEffect(() => {
+    if (!playing || cuts.length === 0) return
+    let handle = 0
+    const check = () => {
+      const element = video.current
+      if (element) {
+        const t = element.currentTime
+        const cut = cuts.find((c) => t >= c.start && t < c.end)
+        if (cut) element.currentTime = cut.end
+      }
+      handle = requestAnimationFrame(check)
+    }
+    handle = requestAnimationFrame(check)
+    return () => cancelAnimationFrame(handle)
+  }, [playing, cuts])
 
   const toggle = () => {
     const element = video.current

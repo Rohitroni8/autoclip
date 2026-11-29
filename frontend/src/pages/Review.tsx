@@ -8,6 +8,7 @@ import {
   type CaptionStyle,
   type Clip,
   type CropPath,
+  type Cuts,
   type Job,
   type Word,
 } from '../api'
@@ -26,6 +27,7 @@ export function Review() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [words, setWords] = useState<Word[]>([])
   const [cropPath, setCropPath] = useState<CropPath | null>(null)
+  const [cuts, setCuts] = useState<Cuts | null>(null)
   const [wordsDirty, setWordsDirty] = useState(false)
   const [savingWords, setSavingWords] = useState(false)
   const [exporting, setExporting] = useState<Set<string>>(new Set())
@@ -61,6 +63,7 @@ export function Review() {
       .getCropPath(selected.id)
       .then(setCropPath)
       .catch(() => setCropPath(null))
+    refreshCuts(selected.id)
   }, [selected?.id])
 
   const patchClip = useCallback((updated: Clip) => {
@@ -75,11 +78,20 @@ export function Review() {
     }
   }
 
+  // What silence removal will cut; it follows trims and caption edits.
+  function refreshCuts(clipId: string) {
+    api
+      .getCuts(clipId)
+      .then(setCuts)
+      .catch(() => setCuts(null))
+  }
+
   const commitTrim = async (start: number, end: number) => {
     if (!selected) return
     try {
       patchClip(await api.patchClip(selected.id, { start_s: start, end_s: end }))
       setWords(await api.getClipWords(selected.id))
+      refreshCuts(selected.id)
     } catch (err) {
       setError(err as Error)
     }
@@ -91,6 +103,7 @@ export function Review() {
     try {
       patchClip(await api.patchCaptions(selected.id, { words }))
       setWordsDirty(false)
+      refreshCuts(selected.id)
     } catch (err) {
       setError(err as Error)
     } finally {
@@ -225,6 +238,7 @@ export function Review() {
                   ratio={selected.ratio}
                   cropPath={cropPath}
                   headline={selected.hook_headline}
+                  cuts={cuts?.cuts}
                 />
                 <TrimBar
                   words={words}
@@ -234,6 +248,12 @@ export function Review() {
                   originalEnd={selected.end_s}
                   onCommit={commitTrim}
                 />
+                {cuts?.enabled && cuts.cuts.length > 0 && (
+                  <p className="text-xs text-ink-500">
+                    Pauses cut: {cuts.cuts.length} · −{cuts.removed_s.toFixed(1)} s · exports at{' '}
+                    {formatDuration(cuts.duration_s)}
+                  </p>
+                )}
               </>
             )}
           </section>
