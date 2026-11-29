@@ -99,7 +99,7 @@ async def clip_crop_path(clip_id: str) -> dict:
 
 @router.patch("/clips/{clip_id}", response_model=ClipOut)
 async def patch_clip(clip_id: str, payload: ClipPatchIn) -> ClipOut:
-    """Trim, retitle, or keep/discard a clip.
+    """Trim, retitle, edit the hook headline, or keep/discard a clip.
 
     A trim re-derives the word range from the new times, so captions stay in
     step with the boundaries without the client having to compute indices.
@@ -129,6 +129,9 @@ async def patch_clip(clip_id: str, payload: ClipPatchIn) -> ClipOut:
         start_word=start_word,
         end_word=end_word,
         title=payload.title,
+        hook_headline=(
+            " ".join(payload.hook_headline.split()) if payload.hook_headline is not None else None
+        ),
         status=payload.status,
         user_trimmed=True if trimmed else None,
     )
@@ -211,6 +214,8 @@ async def export_clip(clip_id: str, payload: ExportRequestIn) -> ExportOut:
         words=words,
         style=style,
         ratio=payload.ratio,
+        headline=clip.hook_headline if settings.export.burn_headline else "",
+        headline_s=settings.export.headline_s,
     )
 
     try:

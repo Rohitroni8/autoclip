@@ -198,6 +198,8 @@ class ClipPatchIn(BaseModel):
     start_s: float | None = Field(default=None, ge=0)
     end_s: float | None = Field(default=None, gt=0)
     title: str | None = None
+    #: The on-screen hook headline; an empty string removes it.
+    hook_headline: str | None = Field(default=None, max_length=120)
     status: Literal["candidate", "kept", "discarded", "exported"] | None = None
 
 

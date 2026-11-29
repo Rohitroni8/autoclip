@@ -380,6 +380,8 @@ class PipelineRunner:
                 words=words,
                 style=style,
                 ratio=ratio,
+                headline=clip.hook_headline if self.settings.export.burn_headline else "",
+                headline_s=self.settings.export.headline_s,
             )
 
             def clip_progress(fraction: float, i: int = index) -> None:

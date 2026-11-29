@@ -299,6 +299,7 @@ def update_clip(
     start_word: int | None = None,
     end_word: int | None = None,
     title: str | None = None,
+    hook_headline: str | None = None,
     status: ClipStatus | None = None,
     user_trimmed: bool | None = None,
 ) -> None:
@@ -309,6 +310,7 @@ def update_clip(
         ("start_word", start_word),
         ("end_word", end_word),
         ("title", title),
+        ("hook_headline", hook_headline),
         ("status", status),
     ):
         if value is not None:

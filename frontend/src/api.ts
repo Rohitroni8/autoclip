@@ -267,7 +267,13 @@ export const api = {
 
   patchClip: (
     clipId: string,
-    patch: { start_s?: number; end_s?: number; title?: string; status?: ClipStatus },
+    patch: {
+      start_s?: number
+      end_s?: number
+      title?: string
+      hook_headline?: string
+      status?: ClipStatus
+    },
   ) => request<Clip>(`/api/clips/${clipId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
 
   patchCaptions: (

@@ -92,6 +92,10 @@ class ExportSettings(BaseModel):
     crf: int = 18
     #: Also write a .srt sidecar next to each exported clip.
     write_srt: bool = False
+    #: Burn the clip's hook headline into its opening seconds.
+    burn_headline: bool = True
+    #: How long the hook headline stays on screen, in seconds.
+    headline_s: float = Field(default=2.8, ge=1.0, le=6.0)
 
 
 class Settings(BaseModel):

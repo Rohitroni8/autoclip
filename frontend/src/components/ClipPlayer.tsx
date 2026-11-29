@@ -35,6 +35,7 @@ export function ClipPlayer({
   style,
   ratio,
   cropPath,
+  headline = '',
 }: {
   src: string
   startS: number
@@ -43,6 +44,8 @@ export function ClipPlayer({
   style: CaptionStyle | undefined
   ratio: string
   cropPath?: CropPath | null
+  /** The hook headline, shown over the clip's first seconds as the export burns it. */
+  headline?: string
 }) {
   const video = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
@@ -155,6 +158,7 @@ export function ClipPlayer({
           controls={nativeControls}
         />
 
+        <HeadlineOverlay text={headline} elapsed={Math.max(0, time - startS)} />
         <CaptionOverlay words={words} time={time} style={style} />
 
         {!playing && (
@@ -450,6 +454,40 @@ function SpeakerIcon({ silent, level }: { silent: boolean; level: number }) {
 }
 
 /** Group words the way the ASS generator does, then show the active group. */
+/**
+ * Mirrors the headline layer in captions.py: boxed Anton, upper case, its top
+ * edge 14% down the frame, for the first HEADLINE_S seconds.
+ */
+const HEADLINE_S = 2.8
+const HEADLINE_MARGIN_RATIO = 0.14
+const HEADLINE_SIZE_RATIO = 0.046
+
+function HeadlineOverlay({ text, elapsed }: { text: string; elapsed: number }) {
+  const cleaned = text.trim()
+  if (!cleaned || elapsed >= HEADLINE_S) return null
+  return (
+    <div
+      className="pointer-events-none absolute inset-x-0 flex justify-center px-[8%]"
+      style={{ top: `${HEADLINE_MARGIN_RATIO * 100}%` }}
+    >
+      <p
+        className="text-center uppercase leading-[1.2]"
+        style={{
+          fontFamily: 'Anton, Impact, sans-serif',
+          fontSize: `clamp(0.7rem, ${HEADLINE_SIZE_RATIO * 100}cqh, 3.5rem)`,
+          color: '#fff',
+          background: 'rgba(0,0,0,0.72)',
+          padding: '0.2em 0.45em',
+          boxDecorationBreak: 'clone',
+          WebkitBoxDecorationBreak: 'clone',
+        }}
+      >
+        {cleaned}
+      </p>
+    </div>
+  )
+}
+
 function CaptionOverlay({
   words,
   time,
