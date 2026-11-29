@@ -285,6 +285,7 @@ class SystemOut(BaseModel):
     ffmpeg_version: str | None
     has_libass: bool
     nvenc_works: bool
+    qsv_works: bool = False
     accel: str
     gpu_name: str | None
     compute_type: str

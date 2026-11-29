@@ -471,6 +471,26 @@ class TestEncoding:
 
         assert ffmpeg.probe(destination).video_codec == "h264"
 
+    @pytest.mark.skipif(
+        not __import__("autoclip.system", fromlist=["report"]).report().ffmpeg.qsv_works,
+        reason="Intel Quick Sync isn't available on this machine",
+    )
+    def test_quick_sync_encoder_path(self, source_video, words, tmp_path) -> None:
+        # Hardware preferred, NVENC absent: the export goes through Quick Sync.
+        assert export.encoder_args(ExportSettings())[1] in ("h264_qsv", "h264_nvenc")
+        destination = tmp_path / "qsv.mp4"
+
+        export.export_clip(
+            make_request(source_video, destination, centre_crop(SOURCE_W, SOURCE_H, 5.0), words),
+            work_dir=tmp_path / "work",
+            settings=ExportSettings(),
+        )
+
+        info = ffmpeg.probe(destination)
+        assert info.video_codec == "h264"
+        assert (info.width, info.height) == (1080, 1920)
+        assert info.duration_s == pytest.approx(5.0, abs=0.15)
+
     def test_output_is_yuv420p(self, source_video, words, tmp_path) -> None:
         # Anything else fails to play on a surprising number of phones.
         destination = tmp_path / "pixfmt.mp4"

@@ -321,28 +321,66 @@ def build_audio_filtergraph(settings: ExportSettings) -> str:
     return f"loudnorm=I={settings.loudness_lufs}:TP={LOUDNESS_TRUE_PEAK}:LRA={LOUDNESS_RANGE}"
 
 
-def encoder_args(settings: ExportSettings) -> list[str]:
-    """Pick the video encoder and its quality settings.
+#: Encoders that run on dedicated hardware. A render that fails on one of these
+#: is retried once in software: a driver can break between the startup probe
+#: and the render, and a slower export beats a failed one.
+HARDWARE_ENCODERS = ("h264_nvenc", "h264_qsv")
 
-    NVENC is materially faster where available. Its quality knob is ``-cq``
-    rather than ``-crf``, and the two scales are close enough that reusing the
-    configured value keeps output consistent between machines.
+#: Quick Sync's ICQ scale runs a little hotter than x264's CRF for the same
+#: look; this offset keeps the two at about the same quality and file size.
+QSV_QUALITY_OFFSET = 2
+
+
+def encoder_args(settings: ExportSettings) -> list[str]:
+    """Pick the video encoder, its quality settings and its pixel format.
+
+    Preference: NVENC, then Intel Quick Sync, then libx264. Each hardware
+    encoder is used only when the startup probe saw it actually encode.
+
+    NVENC's quality knob is ``-cq`` and Quick Sync's is ``-global_quality``
+    (ICQ); both are close enough to CRF that the configured value keeps output
+    consistent between machines. Quick Sync takes ``nv12``, the same 4:2:0
+    layout as ``yuv420p`` with the chroma interleaved.
     """
-    if settings.prefer_hardware_encoder and report().ffmpeg.nvenc_works:
-        return [
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            "p5",
-            "-rc",
-            "vbr",
-            "-cq",
-            str(settings.crf),
-            "-b:v",
-            "0",
-            "-profile:v",
-            "high",
-        ]
+    if settings.prefer_hardware_encoder:
+        ffmpeg_info = report().ffmpeg
+        if ffmpeg_info.nvenc_works:
+            return [
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p5",
+                "-rc",
+                "vbr",
+                "-cq",
+                str(settings.crf),
+                "-b:v",
+                "0",
+                "-profile:v",
+                "high",
+                "-pix_fmt",
+                "yuv420p",
+            ]
+        if ffmpeg_info.qsv_works:
+            return [
+                "-c:v",
+                "h264_qsv",
+                # veryfast: 18 s for a 45 s 1080x1920 clip on an i5-10210U,
+                # against 98 s for libx264 medium (BENCHMARKS.md).
+                "-preset",
+                "veryfast",
+                "-global_quality",
+                str(settings.crf + QSV_QUALITY_OFFSET),
+                "-profile:v",
+                "high",
+                "-pix_fmt",
+                "nv12",
+            ]
+    return software_encoder_args(settings)
+
+
+def software_encoder_args(settings: ExportSettings) -> list[str]:
+    """libx264: available everywhere ffmpeg is, and the fallback for hardware."""
     return [
         "-c:v",
         "libx264",
@@ -352,7 +390,13 @@ def encoder_args(settings: ExportSettings) -> list[str]:
         str(settings.crf),
         "-profile:v",
         "high",
+        "-pix_fmt",
+        "yuv420p",
     ]
+
+
+def _uses_hardware(video_args: list[str]) -> bool:
+    return any(arg in HARDWARE_ENCODERS for arg in video_args)
 
 
 # --------------------------------------------------------------------------
@@ -414,44 +458,60 @@ def export_clip(
 
     request.destination.parent.mkdir(parents=True, exist_ok=True)
 
-    # Input and output paths are ordinary argv arguments, so they stay absolute
-    # and need no escaping regardless of the working directory.
-    args = [
-        # Seeking before -i decodes from the nearest keyframe and is far faster
-        # than an output-side seek; modern ffmpeg keeps it frame-accurate.
-        "-ss",
-        f"{request.start_s:.4f}",
-        "-t",
-        f"{request.source_duration_s:.4f}",
-        "-i",
-        str(request.source),
-        "-filter_complex",
-        filtergraph,
-        "-map",
-        "[vout]",
-        *audio_args,
-        *encoder_args(settings),
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        AUDIO_BITRATE,
-        "-ar",
-        str(AUDIO_SAMPLE_RATE),
-        "-movflags",
-        "+faststart",
-        str(request.destination),
-    ]
+    def command(video_args: list[str]) -> list[str]:
+        if "-pix_fmt" not in video_args:
+            video_args = [*video_args, "-pix_fmt", "yuv420p"]
+        # Input and output paths are ordinary argv arguments, so they stay
+        # absolute and need no escaping regardless of the working directory.
+        return [
+            # Seeking before -i decodes from the nearest keyframe and is far
+            # faster than an output-side seek; modern ffmpeg keeps it
+            # frame-accurate.
+            "-ss",
+            f"{request.start_s:.4f}",
+            "-t",
+            f"{request.source_duration_s:.4f}",
+            "-i",
+            str(request.source),
+            "-filter_complex",
+            filtergraph,
+            "-map",
+            "[vout]",
+            *audio_args,
+            *video_args,
+            "-c:a",
+            "aac",
+            "-b:a",
+            AUDIO_BITRATE,
+            "-ar",
+            str(AUDIO_SAMPLE_RATE),
+            "-movflags",
+            "+faststart",
+            str(request.destination),
+        ]
 
-    try:
+    def render(video_args: list[str]) -> None:
         ffmpeg.run(
-            args,
+            command(video_args),
             total_duration_s=request.duration_s,
             on_progress=on_progress,
             cancelled=cancelled,
             cwd=render_cwd,
         )
+
+    video_args = encoder_args(settings)
+    try:
+        try:
+            render(video_args)
+        except ffmpeg.FFmpegError as exc:
+            if not _uses_hardware(video_args) or (cancelled is not None and cancelled()):
+                raise
+            log.warning(
+                "Hardware encode failed for %s; rendering it in software instead.\n%s",
+                request.destination.name,
+                exc,
+            )
+            render(software_encoder_args(settings))
     except ffmpeg.FFmpegError as exc:
         raise ExportError(f"Could not render {request.destination.name}.\n{exc}") from exc
 

@@ -110,7 +110,10 @@ def doctor() -> None:
         table.add_row("  libass (captions)", _status(ff.has_libass), "subtitle burn-in")
         table.add_row("  fontconfig", _status(ff.has_fontconfig, warn_only=True), "font resolution")
         table.add_row("  libx264", _status(ff.has_libx264), "software H.264 encode")
-        if ff.has_nvenc and not ff.nvenc_works:
+        if ff.has_nvenc and not ff.nvenc_works and ff.qsv_works:
+            # Nothing to fix: Quick Sync covers hardware encoding here.
+            table.add_row("  h264_nvenc", _status(False, warn_only=True), "not used")
+        elif ff.has_nvenc and not ff.nvenc_works:
             table.add_row("  h264_nvenc", WARN, ff.nvenc_error or "listed but not usable")
             remediation.append(
                 "This ffmpeg build lists [cyan]h264_nvenc[/cyan] but the GPU driver is "
@@ -124,6 +127,17 @@ def doctor() -> None:
                 "  h264_nvenc",
                 _status(ff.nvenc_works, warn_only=True),
                 "GPU encode" if ff.nvenc_works else "not available (software encode will be used)",
+            )
+        if ff.has_qsv:
+            table.add_row(
+                "  h264_qsv",
+                _status(ff.qsv_works, warn_only=True),
+                (
+                    "Intel Quick Sync encode"
+                    + (" (used for exports)" if ff.qsv_works and not ff.nvenc_works else "")
+                )
+                if ff.qsv_works
+                else (ff.qsv_error or "listed but not usable"),
             )
         missing = ff.missing_filters
         table.add_row(
