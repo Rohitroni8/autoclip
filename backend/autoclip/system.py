@@ -84,6 +84,13 @@ class FFmpegInfo:
     nvenc_works: bool = False
     #: Why nvenc is unusable, when it is listed but doesn't work.
     nvenc_error: str = ""
+    #: h264_qsv (Intel Quick Sync) is listed in this build's encoders.
+    has_qsv: bool = False
+    #: h264_qsv actually encodes here: it needs an Intel GPU with media drivers,
+    #: which a listing can't tell us.
+    qsv_works: bool = False
+    #: Why qsv is unusable, when it is listed but doesn't work.
+    qsv_error: str = ""
     filters: set[str] = field(default_factory=set)
     ffprobe_found: bool = False
 
@@ -208,6 +215,9 @@ def probe_ffmpeg() -> FFmpegInfo:
     info.has_nvenc = "h264_nvenc" in encoders
     if info.has_nvenc:
         info.nvenc_works, info.nvenc_error = _probe_nvenc(exe)
+    info.has_qsv = "h264_qsv" in encoders
+    if info.has_qsv:
+        info.qsv_works, info.qsv_error = _probe_qsv(exe)
 
     filters = _run([exe, "-hide_banner", "-filters"])
     # Filter listing rows look like: " ... crop   V->V   Crop the input video."
@@ -251,6 +261,41 @@ def _probe_nvenc(exe: str) -> tuple[bool, str]:
             if "nvenc" in line.lower() and ("driver" in line.lower() or "requir" in line.lower()):
                 return False, line.strip()
         return False, "NVENC initialisation failed."
+    return True, ""
+
+
+def _probe_qsv(exe: str) -> tuple[bool, str]:
+    """Try a short Quick Sync encode to null. Returns (works, error summary).
+
+    Like the NVENC probe: the encoder can be compiled in while the machine has
+    no Intel GPU, or no media driver, and that only shows at encode time.
+    """
+    output = _run(
+        [
+            exe,
+            "-hide_banner",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:d=0.2",
+            "-pix_fmt",
+            "nv12",
+            "-c:v",
+            "h264_qsv",
+            "-frames:v",
+            "2",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    lowered = output.lower()
+    if "error" in lowered or "failed" in lowered or "not support" in lowered:
+        for line in output.splitlines():
+            if "qsv" in line.lower() or "mfx" in line.lower():
+                return False, line.strip()
+        return False, "Quick Sync initialisation failed."
     return True, ""
 
 
