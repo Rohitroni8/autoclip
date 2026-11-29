@@ -25,7 +25,7 @@ from ..db import store
 from ..db.models import Clip, Export, Job, Source, new_id, utcnow
 from ..db.models import Transcript as TranscriptRow
 from ..providers import build_provider, detection_config
-from . import Stage, captions, export, ffmpeg, highlights, prepare, transcribe
+from . import Stage, captions, export, ffmpeg, highlights, prepare, tighten, transcribe
 from .prepare import Silence
 from .reframe import ReframeConfig, build_crop_path
 from .reframe.croppath import CropPath
@@ -359,6 +359,7 @@ class PipelineRunner:
         style = captions.get_style(self.settings.export.caption_style)
         ratio = self.settings.export.ratio
         source_path = Path(self.source.path)
+        silences = tighten.load_silences(self.workspace.silences)
         destination_dir = paths.exports_dir() / self.job.id
         destination_dir.mkdir(parents=True, exist_ok=True)
 
@@ -380,6 +381,14 @@ class PipelineRunner:
                 words=words,
                 style=style,
                 ratio=ratio,
+                tighten=tighten.plan_for_clip(
+                    words,
+                    silences,
+                    start_s=clip.start_s,
+                    end_s=clip.end_s,
+                    settings=self.settings.export.tighten,
+                ),
+                join_fade_s=self.settings.export.tighten.crossfade_ms / 1000,
             )
 
             def clip_progress(fraction: float, i: int = index) -> None:

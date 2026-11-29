@@ -82,6 +82,18 @@ class IngestSettings(BaseModel):
     prefer_youtube_captions: bool = False
 
 
+class TightenSettings(BaseModel):
+    """Silence removal inside each clip (see :mod:`autoclip.pipeline.tighten`)."""
+
+    enabled: bool = True
+    #: Pauses between words longer than this are cut.
+    min_gap_s: float = Field(default=0.40, ge=0.1, le=5.0)
+    #: Audio kept on each side of a cut, so word ends and attacks stay whole.
+    pad_s: float = Field(default=0.08, ge=0.0, le=0.5)
+    #: Fade at each join, so a cut never clicks.
+    crossfade_ms: int = Field(default=10, ge=0, le=100)
+
+
 class ExportSettings(BaseModel):
     ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     caption_style: str = "bold_pop"
@@ -92,6 +104,7 @@ class ExportSettings(BaseModel):
     crf: int = 18
     #: Also write a .srt sidecar next to each exported clip.
     write_srt: bool = False
+    tighten: TightenSettings = Field(default_factory=TightenSettings)
 
 
 class Settings(BaseModel):
