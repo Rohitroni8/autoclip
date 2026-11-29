@@ -293,6 +293,33 @@ class TestClips:
         assert response.json()["title"] == "Renamed"
         assert response.json()["status"] == "kept"
 
+    def test_hook_headline_is_editable(self, client: TestClient, job_with_clips: Job) -> None:
+        clip_id = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]["id"]
+
+        response = client.patch(
+            f"/api/clips/{clip_id}", json={"hook_headline": "  He landed   the plane  "}
+        )
+
+        assert response.status_code == 200
+        assert response.json()["hook_headline"] == "He landed the plane"
+
+    def test_hook_headline_can_be_removed(self, client: TestClient, job_with_clips: Job) -> None:
+        clip_id = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]["id"]
+        client.patch(f"/api/clips/{clip_id}", json={"hook_headline": "Something"})
+
+        response = client.patch(f"/api/clips/{clip_id}", json={"hook_headline": ""})
+
+        assert response.json()["hook_headline"] == ""
+
+    def test_overlong_hook_headline_is_rejected(
+        self, client: TestClient, job_with_clips: Job
+    ) -> None:
+        clip_id = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]["id"]
+
+        response = client.patch(f"/api/clips/{clip_id}", json={"hook_headline": "x" * 121})
+
+        assert response.status_code == 422
+
     def test_inverted_trim_is_rejected(self, client: TestClient, job_with_clips: Job) -> None:
         clip_id = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]["id"]
 

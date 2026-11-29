@@ -176,6 +176,82 @@ class TestSingleSegmentRender:
         assert _frame_signature(with_captions, 2.5) != _frame_signature(without_captions, 2.5)
 
 
+class TestHeadlineRender:
+    def test_headline_shows_in_the_opening_only(self, source_video, words, tmp_path) -> None:
+        """The headline must change the top of the frame early on, and be gone later."""
+        with_headline = tmp_path / "with.mp4"
+        without = tmp_path / "without.mp4"
+        for destination, headline in ((with_headline, "Watch him land this"), (without, "")):
+            export.export_clip(
+                make_request(
+                    source_video,
+                    destination,
+                    centre_crop(SOURCE_W, SOURCE_H, 5.0),
+                    words,
+                    burn_captions=False,
+                    headline=headline,
+                    headline_s=2.5,
+                ),
+                work_dir=tmp_path / "work",
+            )
+
+        # The headline's band: 12-25% down a 1920 px frame.
+        early = _band_difference(with_headline, without, 1.0)
+        late = _band_difference(with_headline, without, 4.0)
+        assert early > 10 * max(late, 0.1)
+
+    def test_headline_alone_burns_without_words(self, source_video, tmp_path) -> None:
+        destination = tmp_path / "headline-only.mp4"
+        export.export_clip(
+            make_request(
+                source_video,
+                destination,
+                centre_crop(SOURCE_W, SOURCE_H, 5.0),
+                [],
+                headline="Nobody speaks here",
+            ),
+            work_dir=tmp_path / "work",
+        )
+        plain = tmp_path / "plain.mp4"
+        export.export_clip(
+            make_request(source_video, plain, centre_crop(SOURCE_W, SOURCE_H, 5.0), []),
+            work_dir=tmp_path / "work",
+        )
+        assert _band_difference(destination, plain, 1.0) > 1.0
+
+
+def _band_difference(a: Path, b: Path, timestamp: float) -> float:
+    """Mean absolute grey difference between two renders in the headline band."""
+
+    def band(video: Path) -> bytes:
+        return subprocess.run(
+            [
+                ffmpeg.ffmpeg_path(),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{timestamp}",
+                "-i",
+                str(video),
+                "-frames:v",
+                "1",
+                "-vf",
+                "crop=1080:250:0:230",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+
+    pa, pb = band(a), band(b)
+    return sum(abs(x - y) for x, y in zip(pa, pb, strict=True)) / len(pa)
+
+
 class TestMultiSegmentRender:
     def test_concatenated_segments_render(self, source_video, words, tmp_path) -> None:
         crop_w, crop_h = 404, 720

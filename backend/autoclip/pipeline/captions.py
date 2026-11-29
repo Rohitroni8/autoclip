@@ -303,6 +303,71 @@ def group_words(
 
 STYLE_NAME = "AutoClip"
 
+# --------------------------------------------------------------------------
+# Hook headline
+# --------------------------------------------------------------------------
+
+HEADLINE_STYLE_NAME = "Headline"
+#: How long the hook headline stays up from the clip's first frame. Long
+#: enough to read eight words, short enough to be gone before it covers the
+#: payoff.
+DEFAULT_HEADLINE_S = 2.8
+#: The headline's top edge sits this far down the frame: below the platform's
+#: own top bar (about the top 12%), inside the 12-25% band viewers read first.
+HEADLINE_MARGIN_RATIO = 0.14
+#: Text size as a fraction of frame height; a step below the captions so the
+#: two don't compete.
+HEADLINE_SIZE_RATIO = 0.046
+#: Side margins as a fraction of frame width; long headlines wrap inside them.
+HEADLINE_SIDE_RATIO = 0.08
+HEADLINE_FONT = "Anton"
+HEADLINE_PRIMARY = "#FFFFFF"
+#: The box behind the text. A box rather than an outline keeps it readable over
+#: anything, and sets it apart from the spoken captions.
+HEADLINE_BOX = "#000000"
+HEADLINE_BOX_ALPHA = 70
+#: Fade in and out, in milliseconds.
+HEADLINE_FADE_MS = (120, 200)
+
+
+def headline_text(text: str) -> str:
+    r"""The headline as safe, single-line ASS text, upper-cased like the captions.
+
+    Braces and backslashes would start ASS override tags (``{\pos...}``) and a
+    newline would split the event, so user-typed text can't use them.
+    """
+    cleaned = " ".join(text.replace("{", "(").replace("}", ")").replace("\\", "/").split())
+    return cleaned.upper()
+
+
+def _build_headline_style(*, height: int, width: int, scale: float) -> pysubs2.SSAStyle:
+    ass_style = pysubs2.SSAStyle()
+    ass_style.fontname = HEADLINE_FONT
+    ass_style.fontsize = round(height * HEADLINE_SIZE_RATIO)
+    ass_style.primarycolor = hex_to_ass(HEADLINE_PRIMARY)
+    ass_style.secondarycolor = hex_to_ass(HEADLINE_PRIMARY)
+    ass_style.outlinecolor = hex_to_ass(HEADLINE_BOX, alpha=HEADLINE_BOX_ALPHA)
+    ass_style.backcolor = hex_to_ass(HEADLINE_BOX, alpha=HEADLINE_BOX_ALPHA)
+    ass_style.bold = False
+    # BorderStyle 3: an opaque box; ``outline`` is the box's padding.
+    ass_style.borderstyle = 3
+    ass_style.outline = 14 * scale
+    ass_style.shadow = 0
+    ass_style.alignment = pysubs2.Alignment.TOP_CENTER
+    ass_style.marginv = round(height * HEADLINE_MARGIN_RATIO)
+    ass_style.marginl = ass_style.marginr = round(width * HEADLINE_SIDE_RATIO)
+    return ass_style
+
+
+def _headline_event(text: str, duration_s: float) -> pysubs2.SSAEvent:
+    fade_in, fade_out = HEADLINE_FADE_MS
+    return pysubs2.SSAEvent(
+        start=0,
+        end=pysubs2.make_time(s=duration_s),
+        text=f"{{\\fad({fade_in},{fade_out})}}{headline_text(text)}",
+        style=HEADLINE_STYLE_NAME,
+    )
+
 
 def build_ass(
     words: list[Word],
@@ -311,11 +376,15 @@ def build_ass(
     width: int,
     height: int,
     time_offset_s: float = 0.0,
+    headline: str = "",
+    headline_s: float = DEFAULT_HEADLINE_S,
 ) -> pysubs2.SSAFile:
     """Build an ASS subtitle file for a clip.
 
     ``time_offset_s`` is subtracted from every timestamp, so absolute transcript
-    times become clip-relative ones.
+    times become clip-relative ones. A non-empty ``headline`` is shown at the
+    top of the frame for the first ``headline_s`` seconds, in the same file, so
+    the render stays a single ``ass`` filter.
 
     Preconditions:
         words are in chronological order and carry start/end timings.
@@ -339,6 +408,12 @@ def build_ass(
             subs.events.extend(_per_word_events(group, style, time_offset_s, size=size))
         else:
             subs.events.append(_static_event(group, style, time_offset_s, size=size))
+
+    if headline_text(headline) and headline_s > 0:
+        subs.styles[HEADLINE_STYLE_NAME] = _build_headline_style(
+            height=height, width=width, scale=scale
+        )
+        subs.events.append(_headline_event(headline, headline_s))
 
     return subs
 
@@ -445,9 +520,19 @@ def write_ass(
     width: int,
     height: int,
     time_offset_s: float = 0.0,
+    headline: str = "",
+    headline_s: float = DEFAULT_HEADLINE_S,
 ) -> Path:
-    """Render captions to an .ass file and return its path."""
-    subs = build_ass(words, style, width=width, height=height, time_offset_s=time_offset_s)
+    """Render captions (and the hook headline, if any) to an .ass file."""
+    subs = build_ass(
+        words,
+        style,
+        width=width,
+        height=height,
+        time_offset_s=time_offset_s,
+        headline=headline,
+        headline_s=headline_s,
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     subs.save(str(path), encoding="utf-8")
     return path

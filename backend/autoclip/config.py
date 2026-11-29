@@ -96,6 +96,10 @@ class ExportSettings(BaseModel):
     #: default: clips wait for review, and only an explicit export (the review
     #: UI or POST /api/clips/{id}/export) renders a file.
     auto_export: bool = False
+    #: Burn the clip's hook headline into its opening seconds.
+    burn_headline: bool = True
+    #: How long the hook headline stays on screen, in seconds.
+    headline_s: float = Field(default=2.8, ge=1.0, le=6.0)
 
 
 class Settings(BaseModel):

@@ -56,6 +56,10 @@ class ExportRequest:
     style: CaptionStyle
     ratio: str = "9:16"
     burn_captions: bool = True
+    #: On-screen hook headline for the opening seconds; empty for none. Burned
+    #: in even when the spoken captions are off.
+    headline: str = ""
+    headline_s: float = captions_module.DEFAULT_HEADLINE_S
 
     @property
     def duration_s(self) -> float:
@@ -137,7 +141,7 @@ def build_video_filtergraph(
         parts.append(f"{''.join(labels)}concat=n={len(segments)}:v=1:a=0[vcat]")
         current = "[vcat]"
 
-    if request.burn_captions and subtitle_name is not None:
+    if subtitle_name is not None:
         # Bare relative names — ffmpeg runs with its cwd set to the render
         # workspace, so there is nothing here that needs escaping.
         parts.append(f"{current}ass=filename={subtitle_name}:fontsdir={fonts_name}[vout]")
@@ -290,14 +294,17 @@ def export_clip(
     fonts_name = "fonts"
     render_cwd: Path | None = None
 
-    if request.burn_captions and request.words:
+    words = request.words if request.burn_captions else []
+    if words or captions_module.headline_text(request.headline):
         ass_path = captions_module.write_ass(
             workspace / "captions.ass",
-            request.words,
+            words,
             request.style,
             width=out_w,
             height=out_h,
             time_offset_s=request.start_s,
+            headline=request.headline,
+            headline_s=request.headline_s,
         )
         render_cwd, subtitle_name, fonts_name = ffmpeg.relative_filter_workspace(
             ass_path, captions_module.FONT_DIR
