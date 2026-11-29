@@ -218,3 +218,72 @@ class TestAssGeneration:
 
         assert path.exists()
         assert len(pysubs2.load(str(path), encoding="utf-8").events) > 0
+
+
+class TestHeadline:
+    @pytest.fixture
+    def words(self) -> list[Word]:
+        return evenly_spaced(["this", "is", "the", "spoken", "caption"])
+
+    def build(self, words: list[Word], headline: str, **kwargs) -> pysubs2.SSAFile:
+        style = captions.get_style("bold_pop")
+        return captions.build_ass(
+            words, style, width=1080, height=1920, headline=headline, **kwargs
+        )
+
+    def headline_events(self, subs: pysubs2.SSAFile) -> list[pysubs2.SSAEvent]:
+        return [e for e in subs.events if e.style == captions.HEADLINE_STYLE_NAME]
+
+    def test_adds_one_event_over_the_opening(self, words: list[Word]) -> None:
+        subs = self.build(words, "He studied aviation. Watch him land this.")
+        [event] = self.headline_events(subs)
+        assert event.start == 0
+        assert event.end == pysubs2.make_time(s=captions.DEFAULT_HEADLINE_S)
+        assert "HE STUDIED AVIATION. WATCH HIM LAND THIS." in event.text
+        assert r"\fad(" in event.text
+
+    def test_sits_in_the_top_safe_area(self, words: list[Word]) -> None:
+        style = self.build(words, "A headline").styles[captions.HEADLINE_STYLE_NAME]
+        assert style.alignment == pysubs2.Alignment.TOP_CENTER
+        # Top edge between 12% and 25% of a 1920 px frame.
+        assert 0.12 * 1920 <= style.marginv <= 0.25 * 1920
+        assert style.borderstyle == 3  # boxed
+        assert style.fontname == "Anton"
+
+    def test_duration_is_configurable(self, words: list[Word]) -> None:
+        [event] = self.headline_events(self.build(words, "A headline", headline_s=2.5))
+        assert event.end == pysubs2.make_time(s=2.5)
+
+    def test_captions_are_unchanged(self, words: list[Word]) -> None:
+        plain = captions.build_ass(words, captions.get_style("bold_pop"), width=1080, height=1920)
+        with_headline = self.build(words, "A headline")
+        assert [e for e in with_headline.events if e.style == captions.STYLE_NAME] == plain.events
+
+    @pytest.mark.parametrize("empty", ["", "   ", "\n"])
+    def test_no_headline_no_event(self, words: list[Word], empty: str) -> None:
+        subs = self.build(words, empty)
+        assert self.headline_events(subs) == []
+        assert captions.HEADLINE_STYLE_NAME not in subs.styles
+
+    def test_override_tags_in_user_text_are_neutralised(self) -> None:
+        text = captions.headline_text("{\\pos(0,0)}big\nnews \\N here")
+        assert "{" not in text and "}" not in text and "\\" not in text
+        assert "\n" not in text
+        assert text == "(/POS(0,0))BIG NEWS /N HERE"
+
+    def test_headline_only_file_without_words(self) -> None:
+        subs = self.build([], "Nobody speaks here")
+        assert len(subs.events) == 1
+
+    def test_write_ass_round_trips(self, words: list[Word], tmp_path) -> None:
+        path = captions.write_ass(
+            tmp_path / "c.ass",
+            words,
+            captions.get_style("bold_pop"),
+            width=1080,
+            height=1920,
+            headline="Round trip",
+        )
+        loaded = pysubs2.load(str(path))
+        assert captions.HEADLINE_STYLE_NAME in loaded.styles
+        assert any("ROUND TRIP" in e.text for e in loaded.events)

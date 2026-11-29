@@ -98,6 +98,14 @@ export function Review() {
     }
   }
 
+  const saveHeadline = async (clip: Clip, text: string) => {
+    try {
+      patchClip(await api.patchClip(clip.id, { hook_headline: text }))
+    } catch (err) {
+      setError(err as Error)
+    }
+  }
+
   const setStyle = async (clip: Clip, styleKey: string) => {
     try {
       patchClip(await api.patchCaptions(clip.id, { caption_style: styleKey }))
@@ -216,6 +224,7 @@ export function Review() {
                   style={activeStyle}
                   ratio={selected.ratio}
                   cropPath={cropPath}
+                  headline={selected.hook_headline}
                 />
                 <TrimBar
                   words={words}
@@ -245,14 +254,11 @@ export function Review() {
                   )}
                 </div>
 
-                {selected.hook_headline && (
-                  <div>
-                    <p className="eyebrow">On-screen headline</p>
-                    <p className="mt-2 font-display text-xl leading-snug text-ink-100">
-                      {selected.hook_headline}
-                    </p>
-                  </div>
-                )}
+                <HeadlineEditor
+                  key={selected.id}
+                  value={selected.hook_headline}
+                  onSave={(text) => saveHeadline(selected, text)}
+                />
 
                 <ScoreBreakdown clip={selected} />
 
@@ -439,6 +445,49 @@ const SUBSCORES = [
   { key: 'score_story', label: 'Story', weight: 20 },
   { key: 'score_engagement', label: 'Engagement', weight: 20 },
 ] as const
+
+/** Words the judge is asked to stay within; longer headlines still render. */
+const HEADLINE_MAX_WORDS = 8
+
+/**
+ * The on-screen hook headline, editable. Saved on blur or Enter; an empty
+ * field removes the headline from the export.
+ */
+function HeadlineEditor({ value, onSave }: { value: string; onSave: (text: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  const words = draft.trim() ? draft.trim().split(/\s+/).length : 0
+  const commit = () => {
+    const cleaned = draft.trim().replace(/\s+/g, ' ')
+    if (cleaned !== value) onSave(cleaned)
+  }
+
+  return (
+    <div>
+      <label htmlFor="hook-headline" className="eyebrow">
+        On-screen headline
+      </label>
+      <input
+        id="hook-headline"
+        value={draft}
+        maxLength={120}
+        placeholder="No headline"
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur()
+          if (event.key === 'Escape') {
+            setDraft(value)
+            event.currentTarget.blur()
+          }
+        }}
+        className="mt-2 w-full border-b border-ink-700 bg-transparent pb-1 font-display text-xl leading-snug text-ink-100 outline-none placeholder:text-ink-600 focus:border-sodium-500"
+      />
+      <p className={`mt-1 text-xs ${words > HEADLINE_MAX_WORDS ? 'text-sodium-500' : 'text-ink-500'}`}>
+        {words} / {HEADLINE_MAX_WORDS} words · shown for the first seconds of the export
+      </p>
+    </div>
+  )
+}
 
 function ScoreBreakdown({ clip }: { clip: Clip }) {
   // Clips detected before per-dimension scoring have only the total.
