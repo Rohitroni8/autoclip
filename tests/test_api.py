@@ -293,6 +293,44 @@ class TestClips:
         assert response.json()["title"] == "Renamed"
         assert response.json()["status"] == "kept"
 
+    def test_cuts_follow_the_clips_words_and_silences(
+        self, client: TestClient, job_with_clips: Job
+    ) -> None:
+        import json
+
+        from autoclip.pipeline.runner import JobWorkspace
+
+        clip = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]  # 60-100 s
+        spoken = [
+            {"text": "one", "start": 60.0, "end": 61.0, "speaker": None},
+            {"text": "two", "start": 63.0, "end": 100.0, "speaker": None},
+        ]
+        client.patch(f"/api/clips/{clip['id']}/captions", json={"words": spoken})
+        workspace = JobWorkspace(job_with_clips.id)
+        workspace.silences.parent.mkdir(parents=True, exist_ok=True)
+        workspace.silences.write_text(json.dumps([{"start": 61.0, "end": 63.0}]))
+
+        cuts = client.get(f"/api/clips/{clip['id']}/cuts").json()
+
+        assert cuts["enabled"] is True
+        assert cuts["cuts"] == [{"start": 61.08, "end": 62.92}]
+        assert cuts["removed_s"] == pytest.approx(1.84)
+        assert cuts["duration_s"] == pytest.approx(40.0 - 1.84)
+
+    def test_cuts_without_silence_data_cut_nothing(
+        self, client: TestClient, job_with_clips: Job
+    ) -> None:
+        clip = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]
+        spoken = [{"text": "one", "start": 60.0, "end": 61.0, "speaker": None}]
+        client.patch(f"/api/clips/{clip['id']}/captions", json={"words": spoken})
+
+        cuts = client.get(f"/api/clips/{clip['id']}/cuts").json()
+
+        assert cuts["cuts"] == [] and cuts["removed_s"] == 0.0
+
+    def test_cuts_for_a_missing_clip_is_404(self, client: TestClient) -> None:
+        assert client.get("/api/clips/nope/cuts").status_code == 404
+
     def test_inverted_trim_is_rejected(self, client: TestClient, job_with_clips: Job) -> None:
         clip_id = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]["id"]
 
