@@ -287,3 +287,24 @@ class TestHeadline:
         loaded = pysubs2.load(str(path))
         assert captions.HEADLINE_STYLE_NAME in loaded.styles
         assert any("ROUND TRIP" in e.text for e in loaded.events)
+
+
+class TestHeadlineScripts:
+    def test_a_hindi_headline_uses_the_bundled_devanagari_font(self) -> None:
+        subs = captions.build_ass(
+            [],
+            captions.get_style("bold_pop"),
+            width=1080,
+            height=1920,
+            headline="जेल से निकलने का एक ही रास्ता",
+        )
+        [event] = [e for e in subs.events if e.style == captions.HEADLINE_STYLE_NAME]
+        assert r"\fn" + captions.DEVANAGARI_FONT in event.text
+        assert "जेल" in event.text
+
+    def test_an_english_headline_has_no_font_switch(self) -> None:
+        subs = captions.build_ass(
+            [], captions.get_style("bold_pop"), width=1080, height=1920, headline="Plain"
+        )
+        [event] = subs.events
+        assert r"\fn" not in event.text

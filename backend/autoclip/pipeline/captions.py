@@ -359,12 +359,16 @@ def _build_headline_style(*, height: int, width: int, scale: float) -> pysubs2.S
     return ass_style
 
 
-def _headline_event(text: str, duration_s: float) -> pysubs2.SSAEvent:
+def _headline_event(text: str, duration_s: float, *, size: int) -> pysubs2.SSAEvent:
     fade_in, fade_out = HEADLINE_FADE_MS
+    # Devanagari runs switch to the bundled Noto font, as the captions do:
+    # Anton has no Devanagari, and libass would otherwise fall back to a
+    # system font.
+    rendered = with_script_fonts(headline_text(text), HEADLINE_FONT, size)
     return pysubs2.SSAEvent(
         start=0,
         end=pysubs2.make_time(s=duration_s),
-        text=f"{{\\fad({fade_in},{fade_out})}}{headline_text(text)}",
+        text=f"{{\\fad({fade_in},{fade_out})}}{rendered}",
         style=HEADLINE_STYLE_NAME,
     )
 
@@ -413,7 +417,9 @@ def build_ass(
         subs.styles[HEADLINE_STYLE_NAME] = _build_headline_style(
             height=height, width=width, scale=scale
         )
-        subs.events.append(_headline_event(headline, headline_s))
+        subs.events.append(
+            _headline_event(headline, headline_s, size=round(height * HEADLINE_SIZE_RATIO))
+        )
 
     return subs
 
